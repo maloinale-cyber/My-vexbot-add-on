@@ -7,8 +7,11 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,32 +66,124 @@ public final class Walker {
         }
     }
 
-    static void step(ServerPlayerEntity bot, ServerWorld world, Vec3d target) {
+    private static final class Detour { Direction dir; long until; }
+    private static final Map<UUID, Detour> DETOURS = new ConcurrentHashMap<>();
+
+    /** Can the bot break this with what it carries? */
+    private static boolean suitable(ServerPlayerEntity bot, ServerWorld world, BlockPos p) {
+        BlockState s = world.getBlockState(p);
+        if (s.getHardness(world, p) < 0) return false;
+        return !s.isToolRequired() || FinderManager.bestTool(bot, s).isSuitableFor(s);
+    }
+
+    /**
+     * One tick of walking, from block centre to block centre so the body never clips into walls.
+     * Returns false when the direct way is blocked.
+     */
+    static boolean step(ServerPlayerEntity bot, ServerWorld world, Vec3d target) {
+        if (unstick(bot, world)) return true;
         Vec3d pos = bot.getEntityPos();
-        BlockPos under = BlockPos.ofFloored(pos.x, pos.y - 0.05, pos.z);
-        boolean inWater = !world.getFluidState(bot.getBlockPos()).isEmpty();
+        BlockPos cell = BlockPos.ofFloored(pos.x, pos.y + 0.01, pos.z);
+        double cx = cell.getX() + 0.5, cz = cell.getZ() + 0.5;
+
+        // Never stay inside a block (falling gravel, sand, a bad spawn)
+        if (!passable(world, cell.up())) { mine(bot, world, cell.up(), false); return true; }
+        if (!passable(world, cell)) { mine(bot, world, cell, false); return true; }
+
+        boolean inWater = !world.getFluidState(cell).isEmpty();
+        BlockPos under = cell.down();
         if (!inWater && passable(world, under) && world.getFluidState(under).isEmpty()) {
-            move(bot, pos.x, Math.max(under.getY(), pos.y - 0.45), pos.z);
-            return;
+            if (Math.abs(pos.x - cx) > 0.05 || Math.abs(pos.z - cz) > 0.05) towards(bot, cx, pos.y, cz);
+            else move(bot, cx, Math.max(under.getY(), pos.y - 0.45), cz);
+            return true;
         }
-        double dx = target.x - pos.x, dz = target.z - pos.z;
-        double len = Math.sqrt(dx * dx + dz * dz);
-        if (len < 0.5) {
+
+        double dx = target.x - cx, dz = target.z - cz;
+        if (Math.abs(dx) < 0.5 && Math.abs(dz) < 0.5) {
             if (target.y < pos.y - 1) mine(bot, world, under, false);
-            return;
+            return target.y <= pos.y + 1.5;
         }
-        double nx = pos.x + dx / len * SPEED, nz = pos.z + dz / len * SPEED;
-        BlockPos next = BlockPos.ofFloored(nx, pos.y + 0.01, nz);
+
+        Direction east = dx >= 0 ? Direction.EAST : Direction.WEST;
+        Direction south = dz >= 0 ? Direction.SOUTH : Direction.NORTH;
+        Direction main = Math.abs(dx) > Math.abs(dz) ? east : south;
+        Direction side = main == east ? south : east;
+
+        List<Direction> order = new ArrayList<>();
+        Detour detour = DETOURS.get(bot.getUuid());
+        if (detour != null && world.getTime() < detour.until) order.add(detour.dir);
+        order.add(main);
+        order.add(side);
+        order.add(side.getOpposite());
+        order.add(main.getOpposite());
+
+        // First look for a way that needs no missing tool; punch stone only if boxed in
+        for (int pass = 0; pass < 2; pass++) {
+            for (Direction dir : order) {
+                if (!attempt(bot, world, target, cell, dir, pass == 1)) continue;
+                if (dir == main) return true;
+                if (detour == null || world.getTime() >= detour.until) {
+                    Detour d = new Detour();
+                    d.dir = dir;
+                    d.until = world.getTime() + 30;
+                    DETOURS.put(bot.getUuid(), d);
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean attempt(ServerPlayerEntity bot, ServerWorld world, Vec3d target,
+                                   BlockPos cell, Direction dir, boolean force) {
+        Vec3d pos = bot.getEntityPos();
+        BlockPos next = cell.offset(dir);
         Survival.plugLava(bot, world, next);
+        if (!world.getFluidState(next).isEmpty() && !force) return false;
+
+        BlockPos dig = null;
+        boolean jump = false;
         if (passable(world, next) && passable(world, next.up())) {
-            if (target.y < pos.y - 1.5 && !passable(world, next.down())) mine(bot, world, next.down(), false);
-            else move(bot, nx, pos.y, nz);
-        } else if (target.y >= pos.y - 0.5 && passable(world, next.up()) && passable(world, next.up(2))
-                && passable(world, bot.getBlockPos().up(2))) {
-            move(bot, nx, next.getY() + 1, nz);
+            // staircase down when the target is below
+            if (target.y < pos.y - 1.5 && !passable(world, next.down())) dig = next.down();
+            // no long drops
+            if (!force && passable(world, next.down()) && passable(world, next.down(2))
+                    && passable(world, next.down(3)) && passable(world, next.down(4))) return false;
+        } else if (target.y >= pos.y - 0.5 && !passable(world, next) && passable(world, next.up())
+                && passable(world, next.up(2))) {
+            if (passable(world, cell.up(2))) jump = true;
+            else dig = cell.up(2);
         } else {
-            mine(bot, world, passable(world, next.up()) ? next : next.up(), false);
+            dig = passable(world, next.up()) ? next : next.up();
         }
+
+        if (dig != null && !(force ? world.getBlockState(dig).getHardness(world, dig) >= 0
+                : suitable(bot, world, dig))) return false;
+
+        // line up with the middle of the block before going anywhere
+        double cx = cell.getX() + 0.5, cz = cell.getZ() + 0.5;
+        double off = dir.getAxis() == Direction.Axis.X ? Math.abs(pos.z - cz) : Math.abs(pos.x - cx);
+        if (off > 0.05) towards(bot, cx, pos.y, cz);
+        else if (dig != null) mine(bot, world, dig, false);
+        else if (jump) move(bot, next.getX() + 0.5, next.getY() + 1, next.getZ() + 0.5);
+        else towards(bot, next.getX() + 0.5, pos.y, next.getZ() + 0.5);
+        return true;
+    }
+
+    /** Frees a suffocating bot. Returns true if it had to. */
+    static boolean unstick(ServerPlayerEntity bot, ServerWorld world) {
+        if (!bot.isInsideWall()) return false;
+        BlockPos head = BlockPos.ofFloored(bot.getEyePos());
+        move(bot, head.getX() + 0.5, bot.getY(), head.getZ() + 0.5);
+        FinderManager.breakBlock(bot, world, head, false);
+        return true;
+    }
+
+    private static void towards(ServerPlayerEntity bot, double x, double y, double z) {
+        double dx = x - bot.getX(), dz = z - bot.getZ();
+        double len = Math.sqrt(dx * dx + dz * dz);
+        double f = len <= SPEED ? 1 : SPEED / len;
+        move(bot, bot.getX() + dx * f, y, bot.getZ() + dz * f);
     }
 
     private static void move(ServerPlayerEntity bot, double x, double y, double z) {

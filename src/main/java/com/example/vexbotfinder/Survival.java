@@ -54,6 +54,7 @@ public final class Survival {
         long t = world.getTime();
 
         if (t % 4 == 0) pickup(bot, world);
+        if (Walker.unstick(bot, world)) return true;
 
         // 1) lava / fire / drowning
         if (bot.isInLava()) {
