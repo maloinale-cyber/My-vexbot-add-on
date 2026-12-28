@@ -65,6 +65,7 @@ public final class FinderManager {
         for (ServerPlayerEntity bot : TeamBots.botsOf(server, team)) {
             JOBS.remove(bot.getUuid());
             GearBrain.forget(bot.getUuid());
+            Errands.forget(bot.getUuid());
         }
     }
 
@@ -72,6 +73,7 @@ public final class FinderManager {
 
     public static void tick(MinecraftServer server) {
         GearBrain.tick(server);
+        Errands.tick(server);
         if (JOBS.isEmpty()) return;
         for (Map.Entry<UUID, Job> e : JOBS.entrySet()) {
             ServerPlayerEntity bot = server.getPlayerManager().getPlayer(e.getKey());
@@ -81,25 +83,15 @@ public final class FinderManager {
     }
 
     private static void tickBot(ServerPlayerEntity bot, Job job) {
-        ServerWorld world = bot.getServerWorld();
+        ServerWorld world = bot.getEntityWorld();
 
         if (Survival.tick(bot, world)) return; // lava, drowning, food, mobs come first
 
         if (job.pos != null && !job.match.test(world.getBlockState(job.pos))) job.pos = null;
 
         if (job.pos == null && world.getTime() >= job.nextScan) {
-            job.nextScan = world.getTime() + 20; // scanning is heavy, do it once a second
+            job.nextScan = world.getTime() + 40 + RNG.nextInt(20); // spread scans out to reduce lag
             job.pos = nearest(world, bot.getBlockPos(), job.match);
-            if (job.pos != null) {
-                job.progress = 0;
-                job.waypoint = null;
-                BlockState s = world.getBlockState(job.pos);
-                ItemStack tool = bestTool(bot, s);
-                float hardness = s.getHardness(world, job.pos);
-                float speed = Math.max(1f, tool.getMiningSpeedMultiplier(s));
-                float factor = (s.isToolRequired() && !tool.isSuitableFor(s)) ? 100f : 30f;
-                job.needed = Math.max(1, Math.round(hardness * factor / speed));
-            }
         }
         if (job.pos == null) { explore(bot, world, job); return; }
 
@@ -107,18 +99,17 @@ public final class FinderManager {
         bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
 
         if (bot.getEyePos().distanceTo(center) <= REACH) {
-            if (++job.progress >= job.needed) {
-                breakBlock(bot, world, job.pos, job.keep);
+            if (Walker.mine(bot, world, job.pos, job.keep)) {
                 job.pos = null;
-                job.nextScan = 0; // look for the next one right away
+                job.nextScan = 0;
             }
             return;
         }
-        moveToward(bot, world, center, job);
+        Walker.step(bot, world, center);
     }
 
     private static void explore(ServerPlayerEntity bot, ServerWorld world, Job job) {
-        Vec3d here = bot.getPos();
+        Vec3d here = bot.getEntityPos();
         if (job.waypoint == null || here.distanceTo(Vec3d.ofCenter(job.waypoint)) < 3) {
             double ang = RNG.nextDouble() * Math.PI * 2;
             double dist = 24 + RNG.nextInt(16);
@@ -130,25 +121,10 @@ public final class FinderManager {
             else y = Math.max(job.prefY, world.getBottomY() + 5);
             job.waypoint = new BlockPos(x, y, z);
         }
-        moveToward(bot, world, Vec3d.ofCenter(job.waypoint), job);
-    }
-
-    /** Steps toward the target, breaking whatever solid block is in the way. */
-    private static void moveToward(ServerPlayerEntity bot, ServerWorld world, Vec3d target, Job job) {
-        Vec3d dir = target.subtract(bot.getPos()).normalize().multiply(STEP);
-        Vec3d next = bot.getPos().add(dir);
-        BlockPos feet = BlockPos.ofFloored(next);
-        Survival.plugLava(bot, world, feet);
-        Survival.plugLava(bot, world, feet.up());
-        for (BlockPos p : new BlockPos[]{feet, feet.up()}) {
-            BlockState st = world.getBlockState(p);
-            if (!st.isAir() && st.getHardness(world, p) >= 0 && st.getFluidState().isEmpty()) {
-                breakBlock(bot, world, p, job.keep && job.match.test(st));
-            }
+        if (!world.getWorldBorder().contains(job.waypoint)) {
+            job.waypoint = BlockPos.ofFloored(world.getWorldBorder().getCenterX(), job.waypoint.getY(), world.getWorldBorder().getCenterZ());
         }
-        bot.setVelocity(Vec3d.ZERO);
-        bot.fallDistance = 0;
-        bot.refreshPositionAndAngles(next.x, next.y, next.z, bot.getYaw(), bot.getPitch());
+        Walker.step(bot, world, Vec3d.ofCenter(job.waypoint));
     }
 
     static ItemStack bestTool(ServerPlayerEntity bot, BlockState state) {
@@ -162,7 +138,7 @@ public final class FinderManager {
         return best;
     }
 
-    private static void breakBlock(ServerPlayerEntity bot, ServerWorld world, BlockPos pos, boolean keepDrops) {
+    static void breakBlock(ServerPlayerEntity bot, ServerWorld world, BlockPos pos, boolean keepDrops) {
         BlockState state = world.getBlockState(pos);
         if (state.isAir() || state.getHardness(world, pos) < 0) return;
         if (keepDrops) {
