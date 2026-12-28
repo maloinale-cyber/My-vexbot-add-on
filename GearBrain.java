@@ -81,6 +81,8 @@ public final class GearBrain {
         for (ServerPlayerEntity bot : TeamBots.botsOf(server, team)) ACTIVE.add(bot.getUuid());
     }
 
+    public static void startOne(UUID id) { ACTIVE.add(id); }
+
     public static void forget(UUID id) { ACTIVE.remove(id); }
 
     public static void tick(MinecraftServer server) {
