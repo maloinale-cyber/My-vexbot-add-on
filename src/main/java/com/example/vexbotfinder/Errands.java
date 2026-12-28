@@ -20,7 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class Errands {
     private Errands() {}
 
-    private static final class Errand { boolean loot; BlockPos goal; long end; }
+    private static final class Errand { boolean loot, hunt; BlockPos goal; long end; }
+    private static final java.util.Set<UUID> MANAGED = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Errand> ERRANDS = new ConcurrentHashMap<>();
 
     public static void start(MinecraftServer server, String team, boolean loot) {
@@ -33,20 +34,83 @@ public final class Errands {
             e.end = world.getTime() + 600; // give up after 30 seconds
             e.goal = loot ? findChest(world, bot) : fleePoint(world, bot);
             ERRANDS.put(bot.getUuid(), e);
+            MANAGED.add(bot.getUuid());
         }
+    }
+
+    /** Endgame: walk toward the closest opponent until VexBot can take over. */
+    public static void hunt(MinecraftServer server, String team) {
+        for (ServerPlayerEntity bot : TeamBots.botsOf(server, team)) {
+            FinderManager.stopBot(bot.getUuid());
+            GearBrain.forget(bot.getUuid());
+            Errand e = new Errand();
+            e.hunt = true;
+            ERRANDS.put(bot.getUuid(), e);
+            MANAGED.add(bot.getUuid());
+        }
+    }
+
+    private static boolean opponentNear(ServerWorld world, ServerPlayerEntity bot) {
+        for (ServerPlayerEntity o : world.getPlayers()) {
+            if (o != bot && !o.isSpectator() && !o.isDead() && o.squaredDistanceTo(bot) < 144) return true;
+        }
+        return false;
+    }
+
+    /** Is the bot outside the border, or about to be? */
+    static boolean nearBorder(ServerWorld world, ServerPlayerEntity bot) {
+        WorldBorder b = world.getWorldBorder();
+        double half = b.getSize() / 2;
+        double far = Math.max(Math.abs(bot.getX() - b.getCenterX()), Math.abs(bot.getZ() - b.getCenterZ()));
+        return far > half - Math.min(6, half * 0.3);
     }
 
     public static void forget(UUID id) { ERRANDS.remove(id); }
 
     public static void tick(MinecraftServer server) {
+        // Every bot, busy or idle, gets away from the border first
+        for (UUID id : MANAGED) {
+            ServerPlayerEntity bot = server.getPlayerManager().getPlayer(id);
+            if (bot == null || bot.isDead() || bot.isSpectator()) continue;
+            ServerWorld world = bot.getEntityWorld();
+            if (!nearBorder(world, bot)) {
+                // nothing left to do: come back up, unless someone is close enough to fight
+                if (!ERRANDS.containsKey(id) && !FinderManager.busy(id) && !GearBrain.active(id)
+                        && Walker.underground(bot, world) && !opponentNear(world, bot)) {
+                    Walker.climb(bot, world);
+                }
+                continue;
+            }
+            WorldBorder b = world.getWorldBorder();
+            Walker.step(bot, world, new Vec3d(b.getCenterX(), bot.getY(), b.getCenterZ()));
+        }
         for (Map.Entry<UUID, Errand> entry : ERRANDS.entrySet()) {
             ServerPlayerEntity bot = server.getPlayerManager().getPlayer(entry.getKey());
             if (bot == null || bot.isDead()) continue;
             ServerWorld world = bot.getEntityWorld();
             Errand e = entry.getValue();
+            if (nearBorder(world, bot)) continue;
+            if (e.hunt) {
+                ServerPlayerEntity prey = null;
+                for (ServerPlayerEntity o : world.getPlayers()) {
+                    if (o == bot || o.isSpectator() || o.isCreative() || o.isDead()) continue;
+                    if (prey == null || o.squaredDistanceTo(bot) < prey.squaredDistanceTo(bot)) prey = o;
+                }
+                if (prey != null && prey.squaredDistanceTo(bot) > 100) {
+                    if (Walker.underground(bot, world)) Walker.climb(bot, world);
+                    else Walker.step(bot, world, prey.getEntityPos());
+                }
+                continue;
+            }
             boolean done = e.goal == null || world.getTime() > e.end;
+            if (!done && !e.loot && Walker.underground(bot, world)) {
+                Walker.climb(bot, world); // surface before running anywhere
+                e.end = world.getTime() + 600;
+                continue;
+            }
             if (!done) {
                 Vec3d target = Vec3d.ofCenter(e.goal);
+                if (!e.loot) target = new Vec3d(target.x, bot.getEyeY(), target.z); // stay at ground level
                 if (bot.getEyePos().distanceTo(target) <= (e.loot ? 3.5 : 3.0)) {
                     if (e.loot) takeSome(bot, world, e.goal);
                     done = true;

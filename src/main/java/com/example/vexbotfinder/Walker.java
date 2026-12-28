@@ -1,11 +1,13 @@
 package com.example.vexbotfinder;
 
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Hand;
+import net.minecraft.world.Heightmap;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -177,6 +179,28 @@ public final class Walker {
         move(bot, head.getX() + 0.5, bot.getY(), head.getZ() + 0.5);
         FinderManager.breakBlock(bot, world, head, false);
         return true;
+    }
+
+    static boolean underground(ServerPlayerEntity bot, ServerWorld world) {
+        return bot.getBlockY() < world.getTopY(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES,
+                bot.getBlockX(), bot.getBlockZ()) - 1;
+    }
+
+    /** One tick of going straight up: break the ceiling, jump, put a block underneath. */
+    static void climb(ServerPlayerEntity bot, ServerWorld world) {
+        if (unstick(bot, world)) return;
+        BlockPos cell = BlockPos.ofFloored(bot.getX(), bot.getY() + 0.01, bot.getZ());
+        double cx = cell.getX() + 0.5, cz = cell.getZ() + 0.5;
+        if (Math.abs(bot.getX() - cx) > 0.05 || Math.abs(bot.getZ() - cz) > 0.05) {
+            towards(bot, cx, bot.getY(), cz);
+            return;
+        }
+        BlockPos above = cell.up(2);
+        Survival.plugLava(bot, world, above);
+        if (!passable(world, above)) { mine(bot, world, above, false); return; }
+        if (world.getTime() % 8 != 0) return;
+        move(bot, cx, cell.getY() + 1, cz);
+        world.setBlockState(cell, Blocks.COBBLESTONE.getDefaultState());
     }
 
     private static void towards(ServerPlayerEntity bot, double x, double y, double z) {

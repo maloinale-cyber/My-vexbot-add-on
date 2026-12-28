@@ -57,6 +57,8 @@ public final class FinderCommand {
                         .executes(ctx -> errand(ctx, StringArgumentType.getString(ctx, "team"), true)))
                 .then(CommandManager.literal("run")
                         .executes(ctx -> errand(ctx, StringArgumentType.getString(ctx, "team"), false)))
+                .then(CommandManager.literal("hunt")
+                        .executes(ctx -> huntBots(ctx, StringArgumentType.getString(ctx, "team"))))
                 .then(CommandManager.literal("stop")
                         .executes(ctx -> stopBots(ctx, StringArgumentType.getString(ctx, "team"))))
                 .then(CommandManager.literal("autogear")
@@ -81,6 +83,12 @@ public final class FinderCommand {
     private static int errand(CommandContext<ServerCommandSource> ctx, String team, boolean loot) {
         TeamBots.markHuman(ctx.getSource().getPlayer());
         Errands.start(ctx.getSource().getServer(), team, loot);
+        return 1;
+    }
+
+    private static int huntBots(CommandContext<ServerCommandSource> ctx, String team) {
+        TeamBots.markHuman(ctx.getSource().getPlayer());
+        Errands.hunt(ctx.getSource().getServer(), team);
         return 1;
     }
 
