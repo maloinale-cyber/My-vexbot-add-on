@@ -81,6 +81,7 @@ public final class Walker {
      * Returns false when the direct way is blocked.
      */
     static boolean step(ServerPlayerEntity bot, ServerWorld world, Vec3d target) {
+        if (unstick(bot, world)) return true;
         Vec3d pos = bot.getEntityPos();
         BlockPos cell = BlockPos.ofFloored(pos.x, pos.y + 0.01, pos.z);
         double cx = cell.getX() + 0.5, cz = cell.getZ() + 0.5;
@@ -166,6 +167,15 @@ public final class Walker {
         else if (dig != null) mine(bot, world, dig, false);
         else if (jump) move(bot, next.getX() + 0.5, next.getY() + 1, next.getZ() + 0.5);
         else towards(bot, next.getX() + 0.5, pos.y, next.getZ() + 0.5);
+        return true;
+    }
+
+    /** Frees a suffocating bot. Returns true if it had to. */
+    static boolean unstick(ServerPlayerEntity bot, ServerWorld world) {
+        if (!bot.isInsideWall()) return false;
+        BlockPos head = BlockPos.ofFloored(bot.getEyePos());
+        move(bot, head.getX() + 0.5, bot.getY(), head.getZ() + 0.5);
+        FinderManager.breakBlock(bot, world, head, false);
         return true;
     }
 

@@ -54,6 +54,7 @@ public final class Survival {
         long t = world.getTime();
 
         if (t % 4 == 0) pickup(bot, world);
+        if (Walker.unstick(bot, world)) return true;
 
         // 1) lava / fire / drowning
         if (bot.isInLava()) {
@@ -151,7 +152,7 @@ public final class Survival {
         bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target.getEyePos());
         double dist = bot.distanceTo(target);
         if (dist > 2.8) {
-            nudge(bot, target.getPos().subtract(bot.getPos()).normalize().multiply(0.35));
+            Walker.step(bot, bot.getEntityWorld(), target.getEntityPos());
         } else if (bot.getAttackCooldownProgress(0.5f) >= 0.95f) {
             bot.attack(target);
             bot.swingHand(Hand.MAIN_HAND);
@@ -187,7 +188,7 @@ public final class Survival {
     }
 
     private static void nudge(ServerPlayerEntity bot, Vec3d delta) {
-        Vec3d p = bot.getPos().add(delta);
+        Vec3d p = bot.getEntityPos().add(delta);
         bot.setVelocity(Vec3d.ZERO);
         bot.fallDistance = 0;
         bot.refreshPositionAndAngles(p.x, p.y, p.z, bot.getYaw(), bot.getPitch());
