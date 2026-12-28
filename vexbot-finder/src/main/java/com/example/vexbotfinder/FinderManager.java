@@ -42,9 +42,14 @@ public final class FinderManager {
         BlockPos pos, waypoint;
         int progress, needed;
         long nextScan;
+        BlockPos chasing;   // target currently being timed
+        long since;
+        final java.util.Set<BlockPos> skip = new java.util.HashSet<>(); // blocks it could not reach
     }
 
     private static final Map<UUID, Job> JOBS = new ConcurrentHashMap<>();
+
+    static boolean busy(UUID id) { return JOBS.containsKey(id); }
 
     public static void start(MinecraftServer server, String team, Block block, Mode mode) {
         for (ServerPlayerEntity bot : TeamBots.botsOf(server, team)) {
@@ -85,24 +90,38 @@ public final class FinderManager {
     private static void tickBot(ServerPlayerEntity bot, Job job) {
         ServerWorld world = bot.getEntityWorld();
 
+        if (Errands.nearBorder(world, bot)) return; // Errands walks it back inside
         if (Survival.tick(bot, world)) return; // lava, drowning, food, mobs come first
 
         if (job.pos != null && !job.match.test(world.getBlockState(job.pos))) job.pos = null;
 
         if (job.pos == null && world.getTime() >= job.nextScan) {
             job.nextScan = world.getTime() + 40 + RNG.nextInt(20); // spread scans out to reduce lag
-            job.pos = nearest(world, bot.getBlockPos(), job.match);
+            job.pos = nearest(world, bot.getBlockPos(), job.match, job.skip);
         }
         if (job.pos == null) { explore(bot, world, job); return; }
 
         Vec3d center = Vec3d.ofCenter(job.pos);
         bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, center);
 
+        if (!job.pos.equals(job.chasing)) { job.chasing = job.pos; job.since = world.getTime(); }
+
         if (bot.getEyePos().distanceTo(center) <= REACH) {
+            job.since = world.getTime(); // mining counts as progress
             if (Walker.mine(bot, world, job.pos, job.keep)) {
                 job.pos = null;
                 job.nextScan = 0;
             }
+            return;
+        }
+        // give up on blocks it is standing under, or has not reached after 20 seconds
+        boolean tooHigh = center.y - bot.getEyeY() > REACH - 0.5
+                && Math.abs(center.x - bot.getX()) < 1.5 && Math.abs(center.z - bot.getZ()) < 1.5;
+        if (tooHigh || world.getTime() - job.since > 400) {
+            if (job.skip.size() > 500) job.skip.clear();
+            job.skip.add(job.pos);
+            job.pos = null;
+            job.nextScan = 0;
             return;
         }
         Walker.step(bot, world, center);
@@ -152,7 +171,7 @@ public final class FinderManager {
         Survival.plugLava(bot, world, pos); // stop lava that was sitting behind the block
     }
 
-    private static BlockPos nearest(ServerWorld world, BlockPos origin, Predicate<BlockState> match) {
+    private static BlockPos nearest(ServerWorld world, BlockPos origin, Predicate<BlockState> match, java.util.Set<BlockPos> skip) {
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
         BlockPos.Mutable m = new BlockPos.Mutable();
@@ -162,7 +181,7 @@ public final class FinderManager {
                 for (int dz = -r; dz <= r; dz++) {
                     m.set(origin.getX() + dx, origin.getY() + dy, origin.getZ() + dz);
                     if (!world.isInBuildLimit(m) || !world.isChunkLoaded(m)) continue;
-                    if (!match.test(world.getBlockState(m))) continue;
+                    if (!match.test(world.getBlockState(m)) || skip.contains(m.toImmutable())) continue;
                     double d = dx * dx + dy * dy + dz * dz;
                     if (d < bestDist) { bestDist = d; best = m.toImmutable(); }
                 }
