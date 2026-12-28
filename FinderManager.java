@@ -124,7 +124,8 @@ public final class FinderManager {
         if (!world.getWorldBorder().contains(job.waypoint)) {
             job.waypoint = BlockPos.ofFloored(world.getWorldBorder().getCenterX(), job.waypoint.getY(), world.getWorldBorder().getCenterZ());
         }
-        Walker.step(bot, world, Vec3d.ofCenter(job.waypoint));
+        // pick somewhere else now and then when the way is blocked
+        if (!Walker.step(bot, world, Vec3d.ofCenter(job.waypoint)) && RNG.nextInt(40) == 0) job.waypoint = null;
     }
 
     static ItemStack bestTool(ServerPlayerEntity bot, BlockState state) {
