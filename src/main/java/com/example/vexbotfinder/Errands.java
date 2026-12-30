@@ -20,7 +20,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class Errands {
     private Errands() {}
 
-    private static final class Errand { boolean loot, hunt; BlockPos goal; long end; }
+    private static final class Errand {
+        boolean loot, hunt;
+        BlockPos goal;
+        long end;
+        int looted;
+        final java.util.Set<BlockPos> visited = new java.util.HashSet<>();
+    }
     private static final java.util.Set<UUID> MANAGED = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Errand> ERRANDS = new ConcurrentHashMap<>();
 
@@ -32,7 +38,7 @@ public final class Errands {
             Errand e = new Errand();
             e.loot = loot;
             e.end = world.getTime() + 600; // give up after 30 seconds
-            e.goal = loot ? findChest(world, bot) : fleePoint(world, bot);
+            e.goal = loot ? findChest(world, bot, e) : fleePoint(world, bot);
             ERRANDS.put(bot.getUuid(), e);
             MANAGED.add(bot.getUuid());
         }
@@ -73,10 +79,13 @@ public final class Errands {
             ServerPlayerEntity bot = server.getPlayerManager().getPlayer(id);
             if (bot == null || bot.isDead() || bot.isSpectator()) continue;
             ServerWorld world = bot.getEntityWorld();
+            Survival.feed(bot, world.getTime()); // every bot eats, whatever it is doing
             if (!nearBorder(world, bot)) {
                 // nothing left to do: come back up, unless someone is close enough to fight
                 if (!ERRANDS.containsKey(id) && !FinderManager.busy(id) && !GearBrain.active(id)
-                        && Walker.underground(bot, world) && !opponentNear(world, bot)) {
+                        && !opponentNear(world, bot)
+                        && !Survival.tick(bot, world) // idle bots still gather food
+                        && Walker.underground(bot, world)) {
                     Walker.climb(bot, world);
                 }
                 continue;
@@ -114,10 +123,13 @@ public final class Errands {
                 if (bot.getEyePos().distanceTo(target) <= (e.loot ? 3.5 : 3.0)) {
                     if (e.loot) takeSome(bot, world, e.goal);
                     done = true;
+                    if (e.loot) done = !nextChest(world, bot, e);
                 } else {
                     Walker.step(bot, world, target);
                 }
             }
+            // one chest it could not reach should not end the looting
+            if (done && e.loot && e.goal != null && world.getTime() > e.end) done = !nextChest(world, bot, e);
             if (done) {
                 ERRANDS.remove(entry.getKey());
                 GearBrain.startOne(entry.getKey());
@@ -125,7 +137,16 @@ public final class Errands {
         }
     }
 
-    private static BlockPos findChest(ServerWorld world, ServerPlayerEntity bot) {
+    /** Moves on to another chest, up to four per bot. */
+    private static boolean nextChest(ServerWorld world, ServerPlayerEntity bot, Errand e) {
+        e.visited.add(e.goal);
+        if (++e.looted >= 4) return false;
+        e.goal = findChest(world, bot, e);
+        e.end = world.getTime() + 300;
+        return e.goal != null;
+    }
+
+    private static BlockPos findChest(ServerWorld world, ServerPlayerEntity bot, Errand e) {
         WorldBorder b = world.getWorldBorder();
         BlockPos c = BlockPos.ofFloored(b.getCenterX(), bot.getY(), b.getCenterZ());
         BlockPos best = null;
@@ -133,7 +154,10 @@ public final class Errands {
         for (BlockPos p : BlockPos.iterate(c.add(-3, -6, -3), c.add(3, 8, 3))) {
             if (!world.getBlockState(p).isOf(Blocks.CHEST)) continue;
             if (!(world.getBlockEntity(p) instanceof Inventory inv) || inv.isEmpty()) continue;
-            double score = p.getSquaredDistance(bot.getBlockPos()) + world.getRandom().nextInt(60);
+            if (e.visited.contains(p)) continue;
+            int claims = 0; // spread the bots over different chests
+            for (Errand other : ERRANDS.values()) if (p.equals(other.goal)) claims++;
+            double score = claims * 100 + p.getSquaredDistance(bot.getBlockPos()) + world.getRandom().nextInt(30);
             if (score < bestScore) { bestScore = score; best = p.toImmutable(); }
         }
         return best;

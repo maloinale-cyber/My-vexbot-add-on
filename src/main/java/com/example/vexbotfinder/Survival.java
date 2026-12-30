@@ -7,6 +7,8 @@ import net.minecraft.component.type.FoodComponent;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.Monster;
@@ -69,10 +71,7 @@ public final class Survival {
         }
 
         // 2) eat
-        boolean hurt = bot.getHealth() <= bot.getMaxHealth() - 6;
-        boolean hungry = bot.getHungerManager().getFoodLevel() <= 14;
-        boolean hasFood = false;
-        if (hurt || hungry) hasFood = eat(bot, t);
+        feed(bot, t);
 
         // 3) fight anything hostile that can see us / that we can see
         MobEntity foe = nearest(world, bot, 8, e -> e instanceof Monster);
@@ -81,9 +80,9 @@ public final class Survival {
             return true;
         }
 
-        // 4) starving with no food: hunt an animal
-        if ((hungry || hurt) && !hasFood && !hasAnyFood(bot)) {
-            MobEntity prey = nearest(world, bot, 20,
+        // 4) running low on food: hunt an animal
+        if (foodCount(bot) < 6) {
+            MobEntity prey = nearest(world, bot, 24,
                     e -> e instanceof AnimalEntity a && !a.isBaby() && FOOD_ANIMALS.contains(a.getType()));
             if (prey != null && bot.canSee(prey)) {
                 fight(bot, prey);
@@ -115,28 +114,55 @@ public final class Survival {
     }
 
     // ---- eating ----
-    private static boolean hasAnyFood(ServerPlayerEntity bot) {
+    private static int foodCount(ServerPlayerEntity bot) {
+        int n = 0;
         for (int i = 0; i < bot.getInventory().size(); i++) {
-            if (bot.getInventory().getStack(i).get(DataComponentTypes.FOOD) != null) return true;
+            ItemStack s = bot.getInventory().getStack(i);
+            if (s.get(DataComponentTypes.FOOD) != null && !s.isOf(Items.ROTTEN_FLESH)) n += s.getCount();
         }
-        return false;
+        return n;
     }
 
-    /** @return true if the bot has (and ate, or is cooling down from) food. */
-    private static boolean eat(ServerPlayerEntity bot, long now) {
+    /** Eats the best food carried when hungry or hurt. Safe to call every tick. */
+    static void feed(ServerPlayerEntity bot, long now) {
+        int level = bot.getHungerManager().getFoodLevel();
+        boolean hurt = bot.getHealth() < bot.getMaxHealth();
+        boolean badlyHurt = bot.getHealth() <= bot.getMaxHealth() - 8;
+        if (now < NEXT_EAT.getOrDefault(bot.getUuid(), 0L)) return;
+        ItemStack best = null;
+        int bestValue = -1;
         for (int i = 0; i < bot.getInventory().size(); i++) {
             ItemStack s = bot.getInventory().getStack(i);
             FoodComponent food = s.get(DataComponentTypes.FOOD);
             if (s.isEmpty() || food == null) continue;
-            if (now >= NEXT_EAT.getOrDefault(bot.getUuid(), 0L)) {
-                bot.getHungerManager().add(food.nutrition(), food.saturation());
-                s.decrement(1);
-                bot.swingHand(Hand.OFF_HAND);
-                NEXT_EAT.put(bot.getUuid(), now + 32);
-            }
-            return true;
+            int value = food.nutrition();
+            if (s.isOf(Items.ROTTEN_FLESH)) value = 0;
+            if (s.isOf(Items.GOLDEN_APPLE)) value = badlyHurt ? 100 : -1; // saved for emergencies
+            if (value > bestValue) { bestValue = value; best = s; }
         }
-        return false;
+        if (best == null) return;
+        boolean golden = best.isOf(Items.GOLDEN_APPLE);
+        // health only regenerates with a nearly full hunger bar
+        if (!golden && !(level <= 14 || (hurt && level < 20))) return;
+        FoodComponent food = best.get(DataComponentTypes.FOOD);
+        bot.getHungerManager().add(food.nutrition(), food.saturation());
+        if (golden) {
+            bot.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 100, 1));
+            bot.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 2400, 0));
+        }
+        best.decrement(1);
+        bot.swingHand(Hand.OFF_HAND);
+        NEXT_EAT.put(bot.getUuid(), now + 32);
+    }
+
+    /** Raw meat counts as cooked the moment a bot picks it up. */
+    private static Item cooked(Item raw) {
+        if (raw == Items.BEEF) return Items.COOKED_BEEF;
+        if (raw == Items.PORKCHOP) return Items.COOKED_PORKCHOP;
+        if (raw == Items.MUTTON) return Items.COOKED_MUTTON;
+        if (raw == Items.CHICKEN) return Items.COOKED_CHICKEN;
+        if (raw == Items.RABBIT) return Items.COOKED_RABBIT;
+        return null;
     }
 
     // ---- combat ----
@@ -182,6 +208,11 @@ public final class Survival {
     private static void pickup(ServerPlayerEntity bot, ServerWorld world) {
         for (ItemEntity e : world.getEntitiesByClass(ItemEntity.class, bot.getBoundingBox().expand(2.5), i -> i.isAlive())) {
             ItemStack stack = e.getStack();
+            Item meal = cooked(stack.getItem());
+            if (meal != null) {
+                stack = new ItemStack(meal, stack.getCount());
+                e.setStack(stack);
+            }
             bot.getInventory().insertStack(stack);
             if (stack.isEmpty()) e.discard();
         }
